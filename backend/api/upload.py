@@ -5,12 +5,10 @@ from fastapi import APIRouter, File, UploadFile, Form, HTTPException, Depends
 from sqlalchemy.orm import Session
 from models.documents import Document
 from database import get_db
+from services.file_service import save_file_to_disk, delete_file
+from services.job_service import create_background_job
 
 router = APIRouter()
-
-# Storage directory - always use /storage/resumes/ style path for the response
-STORAGE_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "storage", "resumes")
-os.makedirs(STORAGE_DIR, exist_ok=True)
 
 # Max file size: 10 MB
 MAX_FILE_SIZE = 10 * 1024 * 1024
@@ -52,14 +50,8 @@ async def upload_resume(
     file_uuid = uuid.uuid4()
 
     # Step 3 – Save file to disk
-    new_filename = f"{file_uuid}.{file_extension}"
-    absolute_file_path = os.path.join(STORAGE_DIR, new_filename)
-    # Build the canonical response path
-    response_file_path = f"/storage/resumes/{new_filename}"
-
     try:
-        with open(absolute_file_path, "wb") as f:
-            f.write(content)
+        absolute_file_path, response_file_path = save_file_to_disk(file_uuid, file_extension, content)
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"File save failure: {str(e)}")
 
@@ -77,13 +69,16 @@ async def upload_resume(
     except Exception as e:
         db.rollback()
         # Clean up the saved file if DB insert fails
-        if os.path.exists(absolute_file_path):
-            os.remove(absolute_file_path)
+        delete_file(absolute_file_path)
         raise HTTPException(status_code=500, detail=f"Database error: {str(e)}")
 
-    # Step 5 – Return response
+    # Step 5 - Create background job
+    job = create_background_job(db, file_uuid, absolute_file_path)
+
+    # Step 6 - Return response
     return {
         "message": "uploaded",
         "file_id": str(file_uuid),
-        "file_path": response_file_path
+        "job_id": str(job.id),
+        "status": "processing"
     }
